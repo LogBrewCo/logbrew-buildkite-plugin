@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly SDK_NAME="logbrew-buildkite-plugin"
+readonly SDK_LANGUAGE="bash"
+readonly SDK_VERSION="1.0.0"
+
+fail_on_error_raw="${BUILDKITE_PLUGIN_LOGBREW_FAIL_ON_ERROR:-false}"
+case "$fail_on_error_raw" in
+  true | 1) fail_on_error=1 ;;
+  false | 0 | "") fail_on_error=0 ;;
+  *)
+    printf 'logbrew-buildkite-plugin: invalid fail-on-error value; defaulting to false\n' >&2
+    fail_on_error=0
+    ;;
+esac
+
+handle_error() {
+  printf 'logbrew-buildkite-plugin: %s\n' "$1" >&2
+  if ((fail_on_error == 1)); then
+    exit 1
+  fi
+  exit 0
+}
+
+capture_on="${BUILDKITE_PLUGIN_LOGBREW_CAPTURE_ON:-all}"
+case "$capture_on" in
+  all | failure) ;;
+  *) handle_error "invalid capture-on value (expected 'all' or 'failure')" ;;
+esac
+
+exit_status_raw="${BUILDKITE_COMMAND_EXIT_STATUS:-0}"
+if [[ "$exit_status_raw" =~ ^-?[0-9]+$ ]]; then
+  exit_status="$exit_status_raw"
+else
+  exit_status=1
+fi
+
+if [[ "$capture_on" == "failure" && "$exit_status" -eq 0 ]]; then
+  exit 0
+fi
+
+service="${BUILDKITE_PLUGIN_LOGBREW_SERVICE:-}"
+service="${service#"${service%%[![:space:]]*}"}"
+service="${service%"${service##*[![:space:]]}"}"
+if [[ -z "$service" ]]; then
+  handle_error "missing required configuration option 'service'"
+fi
+if ((${#service} > 256)) || [[ "$service" == *[[:cntrl:]]* ]]; then
+  handle_error "invalid configuration option 'service'"
+fi
+
+environment="${BUILDKITE_PLUGIN_LOGBREW_ENVIRONMENT:-ci}"
+environment="${environment#"${environment%%[![:space:]]*}"}"
+environment="${environment%"${environment##*[![:space:]]}"}"
+if [[ -z "$environment" || "$environment" == "None" || ${#environment} -gt 64 ]] ||
+  [[ "$environment" == *[[:space:]/\\[:cntrl:]]* ]]; then
+  handle_error "invalid configuration option 'environment'"
+fi
+
+api_url="${BUILDKITE_PLUGIN_LOGBREW_API_URL:-https://api.logbrew.co}"
+api_url="${api_url%/}"
+if [[ ! "$api_url" =~ ^https?://[^[:space:]]+$ ]]; then
+  handle_error "invalid configuration option 'api-url'"
+fi
+
+api_key_env="${BUILDKITE_PLUGIN_LOGBREW_API_KEY_ENV:-LOGBREW_SERVER_API_KEY}"
+if [[ ! "$api_key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+  handle_error "invalid configuration option 'api-key-env'"
+fi
+
+api_key="${!api_key_env:-}"
+if [[ -z "$api_key" ]]; then
+  handle_error "environment variable '${api_key_env}' is not set; skipping telemetry upload"
+fi
+if [[ "$api_key" == lbw_read_* ]]; then
+  handle_error "environment variable '${api_key_env}' contains a read-only key (lbw_read_); use a project ingest key (lbw_ingest_)"
+fi
+if [[ "$api_key" == *[[:cntrl:][:space:]]* ]]; then
+  handle_error "environment variable '${api_key_env}' contains invalid whitespace or control characters"
+fi
+
+pipeline="${BUILDKITE_PIPELINE_SLUG:-}"
+branch="${BUILDKITE_BRANCH:-}"
+commit="${BUILDKITE_COMMIT:-}"
+build_id="${BUILDKITE_BUILD_ID:-}"
+job_id="${BUILDKITE_JOB_ID:-}"
+build_url="${BUILDKITE_BUILD_URL:-}"
+label="${BUILDKITE_LABEL:-}"
+
+timestamp="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+id_base="${job_id:-${build_id:-manual}-${timestamp}-$$}"
+id_base="${id_base//[[:space:][:cntrl:]]/_}"
+id_base="${id_base:0:180}"
+log_event_id="bk-${id_base}-log"
+issue_event_id="bk-${id_base}-issue"
+
+release_value=""
+commit_trimmed="${commit#"${commit%%[![:space:]]*}"}"
+commit_trimmed="${commit_trimmed%"${commit_trimmed##*[![:space:]]}"}"
+if [[ -n "$commit_trimmed" && "$commit_trimmed" != "." && "$commit_trimmed" != ".." && ${#commit_trimmed} -le 200 ]] &&
+  [[ "$commit_trimmed" != *[/\\[:cntrl:]]* ]]; then
+  release_value="$commit_trimmed"
+fi
+
+step_name="${label:-${pipeline:-buildkite}}"
+if ((exit_status == 0)); then
+  log_level="info"
+  log_message="Buildkite step succeeded (exit 0): ${step_name}"
+else
+  log_level="error"
+  log_message="Buildkite step failed (exit ${exit_status}): ${step_name}"
+fi
+
+issue_title="Buildkite step failed: ${step_name} (exit ${exit_status})"
+issue_message="Buildkite step '${step_name}' failed with exit status ${exit_status}"
+if [[ -n "$pipeline" ]]; then
+  issue_message+=" in pipeline '${pipeline}'"
+fi
+if [[ -n "$branch" ]]; then
+  issue_message+=" on branch '${branch}'"
+fi
+if [[ -n "$build_url" ]]; then
+  issue_message+=" (${build_url})"
+fi
+grouping_key="buildkite:${pipeline:-unknown}:${label:-step}"
+
+json_escape_bash() {
+  local s="$1" bs=$'\\' dq='"'
+  s="${s//"$bs"/$bs$bs}"
+  s="${s//"$dq"/$bs$dq}"
+  s="${s//$'\b'/${bs}b}"
+  s="${s//$'\f'/${bs}f}"
+  s="${s//$'\n'/${bs}n}"
+  s="${s//$'\r'/${bs}r}"
+  s="${s//$'\t'/${bs}t}"
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    local out="" i ch ord
+    for ((i = 0; i < ${#s}; i++)); do
+      ch="${s:i:1}"
+      if [[ "$ch" == [[:cntrl:]] ]]; then
+        printf -v ord '%d' "'$ch"
+        printf -v ch '%su%04x' "$bs" "$ord"
+      fi
+      out+="$ch"
+    done
+    s="$out"
+  fi
+  printf '"%s"' "$s"
+}
+
+build_payload_bash() {
+  local deployment_json context_json common_attrs log_event events_json issue_event
+  if [[ -n "$release_value" ]]; then
+    deployment_json="{\"environment\":$(json_escape_bash "$environment"),\"release\":$(json_escape_bash "$release_value")}"
+  else
+    deployment_json="{\"environment\":$(json_escape_bash "$environment")}"
+  fi
+  context_json="{\"schemaVersion\":1,\"resource\":{\"service\":{\"name\":$(json_escape_bash "$service")},\"deployment\":${deployment_json}}}"
+  common_attrs="\"context\":${context_json},\"buildkite.pipeline\":$(json_escape_bash "$pipeline"),\"buildkite.branch\":$(json_escape_bash "$branch"),\"buildkite.commit\":$(json_escape_bash "$commit"),\"buildkite.build_id\":$(json_escape_bash "$build_id"),\"buildkite.job_id\":$(json_escape_bash "$job_id"),\"buildkite.build_url\":$(json_escape_bash "$build_url"),\"buildkite.label\":$(json_escape_bash "$label"),\"buildkite.exit_status\":${exit_status}"
+
+  log_event="{\"type\":\"log\",\"id\":$(json_escape_bash "$log_event_id"),\"timestamp\":$(json_escape_bash "$timestamp"),\"attributes\":{\"level\":$(json_escape_bash "$log_level"),\"message\":$(json_escape_bash "$log_message"),\"logger\":\"buildkite.post-command\",${common_attrs}}}"
+
+  if ((exit_status != 0)); then
+    local metadata_json
+    metadata_json="{\"errorName\":\"BuildkiteCommandError\",\"exitStatus\":${exit_status},\"issueGroupingKey\":$(json_escape_bash "$grouping_key"),\"buildkite.pipeline\":$(json_escape_bash "$pipeline"),\"buildkite.branch\":$(json_escape_bash "$branch"),\"buildkite.commit\":$(json_escape_bash "$commit"),\"buildkite.build_id\":$(json_escape_bash "$build_id"),\"buildkite.job_id\":$(json_escape_bash "$job_id"),\"buildkite.build_url\":$(json_escape_bash "$build_url"),\"buildkite.label\":$(json_escape_bash "$label"),\"buildkite.exit_status\":${exit_status}}"
+    issue_event="{\"type\":\"issue\",\"id\":$(json_escape_bash "$issue_event_id"),\"timestamp\":$(json_escape_bash "$timestamp"),\"attributes\":{\"level\":\"error\",\"title\":$(json_escape_bash "$issue_title"),\"message\":$(json_escape_bash "$issue_message"),\"exception\":{\"type\":\"BuildkiteCommandError\"},${common_attrs},\"metadata\":${metadata_json}}}"
+    events_json="[${log_event},${issue_event}]"
+  else
+    events_json="[${log_event}]"
+  fi
+
+  printf '{"sdk":{"name":%s,"language":%s,"version":%s},"events":%s}\n' \
+    "$(json_escape_bash "$SDK_NAME")" \
+    "$(json_escape_bash "$SDK_LANGUAGE")" \
+    "$(json_escape_bash "$SDK_VERSION")" \
+    "$events_json"
+}
+
+build_payload_jq() {
+  jq -cn \
+    --arg sdk_name "$SDK_NAME" \
+    --arg sdk_language "$SDK_LANGUAGE" \
+    --arg sdk_version "$SDK_VERSION" \
+    --arg service "$service" \
+    --arg environment "$environment" \
+    --arg release "$release_value" \
+    --arg timestamp "$timestamp" \
+    --arg log_id "$log_event_id" \
+    --arg issue_id "$issue_event_id" \
+    --arg log_level "$log_level" \
+    --arg log_message "$log_message" \
+    --arg issue_title "$issue_title" \
+    --arg issue_message "$issue_message" \
+    --arg grouping_key "$grouping_key" \
+    --arg pipeline "$pipeline" \
+    --arg branch "$branch" \
+    --arg commit "$commit" \
+    --arg build_id "$build_id" \
+    --arg job_id "$job_id" \
+    --arg build_url "$build_url" \
+    --arg label "$label" \
+    --argjson exit_status "$exit_status" \
+    '
+    (if $release != "" then {environment: $environment, release: $release} else {environment: $environment} end) as $deployment |
+    {
+      schemaVersion: 1,
+      resource: {
+        service: {name: $service},
+        deployment: $deployment
+      }
+    } as $context |
+    {
+      context: $context,
+      "buildkite.pipeline": $pipeline,
+      "buildkite.branch": $branch,
+      "buildkite.commit": $commit,
+      "buildkite.build_id": $build_id,
+      "buildkite.job_id": $job_id,
+      "buildkite.build_url": $build_url,
+      "buildkite.label": $label,
+      "buildkite.exit_status": $exit_status
+    } as $common |
+    (
+      [
+        {
+          type: "log",
+          id: $log_id,
+          timestamp: $timestamp,
+          attributes: ($common + {
+            level: $log_level,
+            message: $log_message,
+            logger: "buildkite.post-command"
+          })
+        }
+      ] +
+      (if $exit_status != 0 then
+        [
+          {
+            type: "issue",
+            id: $issue_id,
+            timestamp: $timestamp,
+            attributes: ($common + {
+              level: "error",
+              title: $issue_title,
+              message: $issue_message,
+              exception: {type: "BuildkiteCommandError"},
+              metadata: {
+                errorName: "BuildkiteCommandError",
+                exitStatus: $exit_status,
+                issueGroupingKey: $grouping_key,
+                "buildkite.pipeline": $pipeline,
+                "buildkite.branch": $branch,
+                "buildkite.commit": $commit,
+                "buildkite.build_id": $build_id,
+                "buildkite.job_id": $job_id,
+                "buildkite.build_url": $build_url,
+                "buildkite.label": $label,
+                "buildkite.exit_status": $exit_status
+              }
+            })
+          }
+        ]
+      else [] end)
+    ) as $events |
+    {
+      sdk: {name: $sdk_name, language: $sdk_language, version: $sdk_version},
+      events: $events
+    }
+    '
+}
+
+if ! command -v curl >/dev/null 2>&1; then
+  handle_error "required command 'curl' is not available"
+fi
+
+old_umask="$(umask)"
+umask 077
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/logbrew-buildkite.XXXXXX")"
+umask "$old_umask"
+cleanup() {
+  rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
+
+payload_file="${tmp_dir}/payload.json"
+curl_cfg="${tmp_dir}/curl.cfg"
+curl_err="${tmp_dir}/curl.err"
+
+if command -v jq >/dev/null 2>&1; then
+  build_payload_jq >"$payload_file"
+else
+  build_payload_bash >"$payload_file"
+fi
+
+bs=$'\\'
+dq='"'
+escaped_key="${api_key//"$bs"/$bs$bs}"
+escaped_key="${escaped_key//"$dq"/$bs$dq}"
+printf 'header = "Authorization: Bearer %s"\n' "$escaped_key" >"$curl_cfg"
+
+curl_exit=0
+http_code="$(
+  curl \
+    --silent \
+    --show-error \
+    --max-time 10 \
+    --connect-timeout 5 \
+    --request POST \
+    --header "Content-Type: application/json" \
+    --config "$curl_cfg" \
+    --data-binary "@$payload_file" \
+    --output /dev/null \
+    --write-out "%{http_code}" \
+    "${api_url}/v1/events" 2>"$curl_err"
+)" || curl_exit=$?
+
+if ((curl_exit != 0)); then
+  handle_error "failed to send telemetry to ${api_url}/v1/events (curl exit ${curl_exit})"
+fi
+
+if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+  handle_error "LogBrew ingest endpoint returned HTTP ${http_code}"
+fi

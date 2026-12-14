@@ -1,0 +1,41 @@
+name: LogBrew
+description: Sends Buildkite step logs and failure issues to LogBrew
+author: https://github.com/LogBrewCo
+requirements:
+  - bash
+  - curl
+configuration:
+  properties:
+    service:
+      type: string
+      minLength: 1
+      description: Logical service name attached to Buildkite telemetry events.
+    environment:
+      type: string
+      minLength: 1
+      default: ci
+      description: Deployment environment attached to events.
+    api-url:
+      type: string
+      pattern: "^https?://"
+      default: https://api.logbrew.co
+      description: Base URL of the LogBrew API.
+    api-key-env:
+      type: string
+      pattern: "^[A-Za-z_][A-Za-z0-9_]*$"
+      default: LOGBREW_SERVER_API_KEY
+      description: Environment variable holding a LogBrew write-only ingest key.
+    capture-on:
+      type: string
+      enum:
+        - all
+        - failure
+      default: all
+      description: Send telemetry on all completed commands or only on non-zero exit status.
+    fail-on-error:
+      type: boolean
+      default: false
+      description: Fail the Buildkite job when telemetry upload fails.
+  required:
+    - service
+  additionalProperties: false
