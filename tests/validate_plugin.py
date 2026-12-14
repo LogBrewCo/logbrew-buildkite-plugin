@@ -3,31 +3,34 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
 
 def load_yaml(text: str) -> object:
-    try:
-        import yaml  # type: ignore[import-not-found]
-    except ModuleNotFoundError:
-        proc = subprocess.run(
-            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
-            input=text,
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        return json.loads(proc.stdout)
-    return yaml.safe_load(text)
+    if importlib.util.find_spec("yaml") is not None:
+        yaml_mod = importlib.import_module("yaml")
+        return yaml_mod.safe_load(text)
+    ruby_bin = shutil.which("ruby") or "/usr/bin/ruby"
+    proc = subprocess.run(
+        [ruby_bin, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+        input=text,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
 
 
 def validate_plugin_manifest(manifest: object) -> dict[str, object]:
     if not isinstance(manifest, dict):
-        raise AssertionError("plugin.yml root must be a mapping")
+        raise TypeError("plugin.yml root must be a mapping")
 
     for field in ("name", "description", "author"):
         value = manifest.get(field)
@@ -43,7 +46,7 @@ def validate_plugin_manifest(manifest: object) -> dict[str, object]:
 
     config = manifest.get("configuration")
     if not isinstance(config, dict):
-        raise AssertionError("plugin.yml missing 'configuration' object")
+        raise TypeError("plugin.yml missing 'configuration' object")
     if config.get("additionalProperties") is not False:
         raise AssertionError("plugin.yml configuration.additionalProperties must be false")
 
@@ -67,7 +70,7 @@ def validate_plugin_manifest(manifest: object) -> dict[str, object]:
     for key, expected_type in expected_props.items():
         schema = props[key]
         if not isinstance(schema, dict):
-            raise AssertionError(f"property '{key}' schema must be a mapping")
+            raise TypeError(f"property '{key}' schema must be a mapping")
         if schema.get("type") != expected_type:
             raise AssertionError(f"property '{key}' must have type '{expected_type}'")
         if not isinstance(schema.get("description"), str) or not schema["description"].strip():
@@ -83,12 +86,14 @@ def validate_plugin_manifest(manifest: object) -> dict[str, object]:
 
 def validate_config_instance(instance: object, config_schema: dict[str, object], source: str) -> None:
     if not isinstance(instance, dict):
-        raise AssertionError(f"{source}: plugin config must be a mapping")
+        raise TypeError(f"{source}: plugin config must be a mapping")
 
     props = config_schema["properties"]
-    assert isinstance(props, dict)
+    if not isinstance(props, dict):
+        raise TypeError("configuration.properties must be a mapping")
     required = config_schema.get("required", [])
-    assert isinstance(required, list)
+    if not isinstance(required, list):
+        raise TypeError("configuration.required must be a list")
 
     for req in required:
         if req not in instance:
@@ -155,7 +160,10 @@ def main() -> int:
     readme_text = (root / "README.md").read_text(encoding="utf-8")
     examples = validate_readme_examples(readme_text, config_schema)
 
-    for key in config_schema["properties"]:
+    props = config_schema["properties"]
+    if not isinstance(props, dict):
+        raise TypeError("configuration.properties must be a mapping")
+    for key in props:
         if f"`{key}`" not in readme_text:
             raise AssertionError(f"README.md does not document option '{key}'")
 

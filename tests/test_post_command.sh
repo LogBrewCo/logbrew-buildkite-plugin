@@ -141,7 +141,7 @@ assert req["path"] == "/v1/events", req["path"]
 assert req["authorization"] == f"Bearer {sys.argv[2]}", req["authorization"]
 assert req["content_type"] == "application/json", req["content_type"]
 payload = json.loads(req["body"])
-assert payload["sdk"] == {"name": "logbrew-buildkite-plugin", "language": "bash", "version": "1.0.0"}
+assert payload["sdk"] == {"name": "logbrew-buildkite-plugin", "language": "bash", "version": "1.0.1"}
 assert len(payload["events"]) == 1
 ev = payload["events"][0]
 assert ev["type"] == "log"
@@ -315,7 +315,22 @@ else
   fail_case "HTTP 500 honors fail-on-error and redacts secret" "soft=$rc_500_soft hard=$rc_500_hard"
 fi
 
-# e) Secret redaction on connection failure
+# e) Secret redaction on connection failure and api-url control-character rejection
+reset_intake 200
+bad_api_url=$'http://127.0.0.1:8080/\x1fbad'
+rc_bad_url="$(run_hook "${tmp_dir}/out-bad-url" \
+  BUILDKITE_PLUGIN_LOGBREW_SERVICE="checkout-api" \
+  BUILDKITE_PLUGIN_LOGBREW_API_URL="$bad_api_url" \
+  BUILDKITE_PLUGIN_LOGBREW_FAIL_ON_ERROR="true" \
+  LOGBREW_SERVER_API_KEY="$ingest_key" \
+  BUILDKITE_COMMAND_EXIT_STATUS="0")"
+
+if [[ "$rc_bad_url" == "1" ]] && [[ ! -s "$capture_file" ]] && ! grep -qF "$ingest_key" "${tmp_dir}/out-bad-url"; then
+  pass_case "api-url control character rejected"
+else
+  fail_case "api-url control character rejected" "rc=$rc_bad_url"
+fi
+
 rc_conn_err="$(run_hook "${tmp_dir}/out-conn-err" \
   BUILDKITE_PLUGIN_LOGBREW_SERVICE="checkout-api" \
   BUILDKITE_PLUGIN_LOGBREW_API_URL="http://127.0.0.1:1" \

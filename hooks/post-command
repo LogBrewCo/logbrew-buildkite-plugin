@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly SDK_NAME="logbrew-buildkite-plugin"
 readonly SDK_LANGUAGE="bash"
-readonly SDK_VERSION="1.0.0"
+readonly SDK_VERSION="1.0.1"
 
 fail_on_error_raw="${BUILDKITE_PLUGIN_LOGBREW_FAIL_ON_ERROR:-false}"
 case "$fail_on_error_raw" in
@@ -60,7 +60,7 @@ fi
 
 api_url="${BUILDKITE_PLUGIN_LOGBREW_API_URL:-https://api.logbrew.co}"
 api_url="${api_url%/}"
-if [[ ! "$api_url" =~ ^https?://[^[:space:]]+$ ]]; then
+if [[ ! "$api_url" =~ ^https?://[^[:space:][:cntrl:]]+$ ]]; then
   handle_error "invalid configuration option 'api-url'"
 fi
 
@@ -309,6 +309,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$escaped_key" >"$curl_cfg"
 curl_exit=0
 http_code="$(
   curl \
+    --proto '=http,https' \
     --silent \
     --show-error \
     --max-time 10 \
