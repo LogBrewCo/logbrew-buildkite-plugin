@@ -26,7 +26,7 @@ steps:
   - label: "Run tests"
     command: "npm test"
     plugins:
-      - LogBrewCo/logbrew#v1.0.0:
+      - LogBrewCo/logbrew#v1.0.1:
           service: "checkout-api"
 ```
 
@@ -37,7 +37,7 @@ steps:
   - label: "Deploy service"
     command: "./scripts/deploy.sh"
     plugins:
-      - LogBrewCo/logbrew#v1.0.0:
+      - LogBrewCo/logbrew#v1.0.1:
           service: "checkout-api"
           environment: "staging"
           api-url: "https://api.logbrew.co"

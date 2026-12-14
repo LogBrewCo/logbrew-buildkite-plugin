@@ -27,8 +27,8 @@ jobs:
 
       - name: Check shell syntax and ShellCheck
         run: |
-          bash -n hooks/post-command tests/test_post_command.sh
-          shellcheck -x hooks/post-command tests/test_post_command.sh
+          bash -n hooks/post-command tests/test_post_command.sh scripts/*.sh
+          shellcheck -x hooks/post-command tests/test_post_command.sh scripts/*.sh
 
       - name: Validate plugin.yml schema and README examples
         run: python3 tests/validate_plugin.py
