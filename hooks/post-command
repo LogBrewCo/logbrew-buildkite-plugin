@@ -127,27 +127,26 @@ fi
 grouping_key="buildkite:${pipeline:-unknown}:${label:-step}"
 
 json_escape_bash() {
-  local s="$1" bs=$'\\' dq='"'
-  s="${s//"$bs"/$bs$bs}"
-  s="${s//"$dq"/$bs$dq}"
-  s="${s//$'\b'/${bs}b}"
-  s="${s//$'\f'/${bs}f}"
-  s="${s//$'\n'/${bs}n}"
-  s="${s//$'\r'/${bs}r}"
-  s="${s//$'\t'/${bs}t}"
-  if [[ "$s" == *[[:cntrl:]]* ]]; then
-    local out="" i ch ord
-    for ((i = 0; i < ${#s}; i++)); do
-      ch="${s:i:1}"
-      if [[ "$ch" == [[:cntrl:]] ]]; then
+  local s="$1" bs=$'\\' dq='"' out="" i ch ord
+  for ((i = 0; i < ${#s}; i++)); do
+    ch="${s:i:1}"
+    case "$ch" in
+      "$bs") out+="${bs}${bs}" ;;
+      "$dq") out+="${bs}${dq}" ;;
+      $'\b') out+="${bs}b" ;;
+      $'\f') out+="${bs}f" ;;
+      $'\n') out+="${bs}n" ;;
+      $'\r') out+="${bs}r" ;;
+      $'\t') out+="${bs}t" ;;
+      [[:cntrl:]])
         printf -v ord '%d' "'$ch"
         printf -v ch '%su%04x' "$bs" "$ord"
-      fi
-      out+="$ch"
-    done
-    s="$out"
-  fi
-  printf '"%s"' "$s"
+        out+="$ch"
+        ;;
+      *) out+="$ch" ;;
+    esac
+  done
+  printf '"%s"' "$out"
 }
 
 build_payload_bash() {
@@ -296,8 +295,15 @@ fi
 
 bs=$'\\'
 dq='"'
-escaped_key="${api_key//"$bs"/$bs$bs}"
-escaped_key="${escaped_key//"$dq"/$bs$dq}"
+escaped_key=""
+for ((i = 0; i < ${#api_key}; i++)); do
+  ch="${api_key:i:1}"
+  case "$ch" in
+    "$bs") escaped_key+="${bs}${bs}" ;;
+    "$dq") escaped_key+="${bs}${dq}" ;;
+    *) escaped_key+="$ch" ;;
+  esac
+done
 printf 'header = "Authorization: Bearer %s"\n' "$escaped_key" >"$curl_cfg"
 
 curl_exit=0
