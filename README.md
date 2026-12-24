@@ -15,7 +15,7 @@ By default, `fail-on-error` is `false`, so telemetry errors never break your Bui
 
 Create a project-scoped write-only ingest key (`lbw_ingest_...`) in LogBrew and expose it to your Buildkite agent as `LOGBREW_SERVER_API_KEY` through your Buildkite secrets manager. Do not pass a read-only key (`lbw_read_...`); the hook rejects read-only keys and never prints secret values to build logs.
 
-See the [LogBrew documentation](https://docs.logbrew.co) for key setup and telemetry queries.
+See the [LogBrew Buildkite guide](https://docs.logbrew.co/guides/buildkite) for key setup and telemetry queries.
 
 ## Usage
 
