@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   check:
-    name: Native linters and syntax checks
+    name: Native linters
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
